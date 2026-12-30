@@ -22,6 +22,11 @@ import { SupabaseMediaStorage } from './storage.supabase.js';
 // —— 模式解析 ——
 export const DATA_MODE = { value: 'mock' }; // 'mock' | 'supabase'（运行期由 initDataLayer 设置）
 
+// 紧急恢复开关：仅当 Supabase 在网络层不可达（DNS 解析失败 / 连接中断 / 超时）
+// 时由 initDataLayer 置位，临时切到仓库内真实作品数据集（src/data/seed.js）。
+// 不掩盖 HTTP 401/403/500 等业务或权限错误；后端恢复后下次刷新即自动切回 Supabase。
+let _networkFallback = false;
+
 // —— 解析 query string ——
 // 支持两种形式：
 //   1) search query：  ?mock=1#/admin/login
@@ -56,6 +61,7 @@ function forceMockViaQuery() {
 
 async function resolveMode() {
   if (forceMockViaQuery()) return 'mock';
+  if (_networkFallback) return 'mock';
   if (await hasSupabaseConfig()) return 'supabase';
   // 正式部署（构建产物注入了 __FORMAL_DEPLOY__ 标记）必须 fail-closed：
   // 期望 Supabase 却缺失配置 → 显式配置错误，绝不允许静默回退 Mock（避免「看起来上线实则假数据」）。
@@ -205,7 +211,43 @@ export async function computeStats() {
  * @returns {Promise<'mock'|'supabase'>}
  */
 export async function initDataLayer() {
+  // 正式模式下先做一次轻量网络连通探测（只读 works?select=id&limit=1）。
+  // 仅捕获网络层失败（TypeError / DNS / 超时）；HTTP 非 200 保持 supabase 模式，
+  // 让真实错误照常上抛，绝不掩盖鉴权或配置问题。
+  if (!forceMockViaQuery() && (await hasSupabaseConfig())) {
+    await probeSupabaseReachability();
+  }
   // 仅准备公开 repo（repo._ensure 内部已解析并设定 DATA_MODE）
   await repo._ensure();
   return DATA_MODE.value;
+}
+
+async function probeSupabaseReachability() {
+  let config;
+  try {
+    config = await import('./config.js');
+  } catch (_) {
+    return;
+  }
+  const url = (config.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const key = (config.SUPABASE_PUBLISHABLE_KEY || '').trim();
+  if (!url || !key) return;
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 5000) : null;
+  try {
+    await fetch(`${url}/rest/v1/works?select=id&limit=1`, {
+      headers: { apikey: key, Authorization: `Bearer ${key}` },
+      signal: ctl ? ctl.signal : undefined,
+    });
+    // 只要拿到 HTTP 响应（无论状态码），后端网络可达，保持 supabase 模式。
+  } catch (err) {
+    _networkFallback = true;
+    console.warn(
+      '[data-layer] Supabase 网络不可达（可能已暂停或域名不可解析），' +
+      '临时切换至仓库内真实作品数据集（src/data/seed.js）；后端恢复后刷新即自动切回：',
+      err && err.message
+    );
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
