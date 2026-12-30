@@ -46,13 +46,13 @@ function topicHead(num, en, zh) {
 export async function homeView() {
   // FINAL16.2-A：仅取首页所需轻量数据（公开摘要：works + 证书；仅 spotlight 漫画附前 3 内页），
   // 绝不 hydrate 全站媒体（如 110 张漫画内页），显著减少首屏请求与传输量。
-  const { works } = await repo.getHomePayload();
+  const { works, certs: payloadCerts } = await repo.getHomePayload();
   // P0-3：关于预告所需的姓名/拼音/简介/教育数全部读 aboutRepo（Mock 与 Supabase 同形状），绝不硬编码。
   const about = await aboutRepo.read();
   const all = works.filter((w) => w.type !== 'certificate');
   const featured = works.filter((w) => w.featured && w.public !== false);
-  // 证书：从首页 payload 取（与旧 full.filter 行为对齐，仅公开证书计入）
-  const certs = works.filter((w) => w.type === 'certificate' && w.public !== false);
+  // 证书：从首页 payload 的 certs 取（certificates 表与 works 表分离；仅公开证书计入）
+  const certs = (payloadCerts || []).filter((w) => w.public !== false);
 
   // 主视觉固定用《旅途》（i09）—— Hero 维持独立 Hero 契约，不纳入首页 SELECTED 数据驱动选择。
   // P0-25：零公开作品时 heroArt 可能为 null，必须显式兜底为 null 并在使用处做 null guard，禁止崩溃。
